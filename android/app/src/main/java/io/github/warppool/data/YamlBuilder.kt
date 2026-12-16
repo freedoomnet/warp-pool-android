@@ -9,8 +9,8 @@ data class WarpscoutEndpoint(
     val endpoint: String = "",
     val ip: String = "",
     val port: Int = 0,
-    val node: String = "UNK",
-    @SerialName("seen_as") val seenAs: String = "XX",
+    val node: String? = "UNK",
+    @SerialName("seen_as") val seenAs: String? = "XX",
     @SerialName("tun_ping_ms") val tunPingMs: Int? = null,
     @SerialName("ping_ms") val pingMs: Int? = null,
     @SerialName("loss_pct") val lossPct: Double? = null,
@@ -44,11 +44,15 @@ data class ScanProgressState(
     val phase: String = "init",
     val done: Int = 0,
     val total: Int = 0,
-    val okCount: Int = 0
+    val okCount: Int = 0,
+    val lastError: String? = null
 )
 
 object YamlBuilder {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+    }
 
     val AI_DOMAIN_SUFFIXES = listOf(
         "openai.com",
@@ -93,9 +97,10 @@ object YamlBuilder {
             ) to null
             "endpoint" -> {
                 val ep = ev.endpoint
-                val inc = if (ep != null && ep.node.isNotBlank() && !ep.torn) 1 else 0
+                val inc = if (ep != null && !ep.torn) 1 else 0
                 current.copy(okCount = current.okCount + inc) to null
             }
+            "error" -> current.copy(lastError = ev.error ?: current.lastError) to null
             "done" -> current to ev.result
             else -> current to null
         }
@@ -119,7 +124,7 @@ object YamlBuilder {
         for (item in pool) {
             val addr = item.endpoint.endpoint
             if (addr.isNotBlank() && seen.add(addr)) {
-                val node = item.endpoint.node.ifBlank { "UNK" }
+                val node = item.endpoint.node.orEmpty().ifBlank { "UNK" }
                 buckets.getOrPut(node) { mutableListOf() }.add(item)
             }
         }
@@ -182,8 +187,8 @@ object YamlBuilder {
 
         picked.forEachIndexed { idx, item ->
             val ep = item.endpoint
-            val node = ep.node.ifBlank { "UNK" }
-            val seen = ep.seenAs.ifBlank { "XX" }
+            val node = ep.node.orEmpty().ifBlank { "UNK" }
+            val seen = ep.seenAs.orEmpty().ifBlank { "XX" }
             val ip = ep.ip.ifBlank { ep.endpoint.substringBeforeLast(":").trim('[', ']') }
             val port = if (ep.port > 0) ep.port else ep.endpoint.substringAfterLast(":").toIntOrNull() ?: 2408
             val tag = "%02d_%s_%s_%s_%s_%d".format(idx + 1, node, seen, item.presetName, ip, port)

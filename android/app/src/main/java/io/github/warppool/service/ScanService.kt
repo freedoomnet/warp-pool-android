@@ -21,17 +21,18 @@ import io.github.warppool.data.ScanProgressState
 import io.github.warppool.data.SecureStore
 import io.github.warppool.data.WarpscoutResult
 import io.github.warppool.data.YamlBuilder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
@@ -84,13 +85,13 @@ class ScanService : Service() {
     }
 
     override fun onDestroy() {
-        Mobileapi.cancelCurrent()
+        runCatching { Mobileapi.cancelCurrent() }
         serviceScope.cancel()
         super.onDestroy()
     }
 
     private fun cancelScan(reason: String) {
-        Mobileapi.cancelCurrent()
+        runCatching { Mobileapi.cancelCurrent() }
         scanJob?.cancel()
         _state.update { it.copy(isRunning = false, statusText = reason) }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -98,10 +99,6 @@ class ScanService : Service() {
     }
 
     private suspend fun runCascade() {
-        val store = SecureStore(applicationContext)
-        val settings = store.getSettings()
-        val accountFile = store.prepareAccountFile()
-
         _state.update {
             it.copy(
                 isRunning = true,
@@ -111,35 +108,57 @@ class ScanService : Service() {
             )
         }
 
+        var store: SecureStore? = null
+        var accountFile: File? = null
+
         try {
-            if (!accountFile.exists()) {
+            val s = SecureStore(applicationContext).also { store = it }
+            val settings = s.getSettings()
+            val acc = s.prepareAccountFile().also { accountFile = it }
+
+            if (!acc.exists()) {
                 updateProgress(ScanProgressState(presetLabel = "Регистрация WARP"), "Регистрация аккаунта WARP...")
-                runWarpscout(
-                    args = listOf("register", "-account", accountFile.absolutePath, "-no-color"),
+                val regRun = runWarpscout(
+                    args = listOf("register", "-account", acc.absolutePath),
                     timeoutMs = 30_000L,
                     presetLabel = "register"
                 )
+                if (!acc.exists()) {
+                    val detail = regRun.error ?: regRun.output.lines().lastOrNull { it.isNotBlank() } ?: "файл аккаунта не создан"
+                    _state.update {
+                        it.copy(
+                            isRunning = false,
+                            statusText = "Ошибка регистрации WARP",
+                            errorText = detail
+                        )
+                    }
+                    return
+                }
             }
 
             val candidates = mutableListOf<Pair<String, Pair<WarpscoutResult, String>>>()
             val uniqueEndpoints = hashSetOf<String>()
             var presetsWithNodes = 0
+            var lastError: String? = null
 
-            val awg31Presets = listOf("quic", "stun", "sip", "rand")
+            val awg31Presets = listOf("quic", "stun", "sip", "random")
             for (preset in awg31Presets) {
                 val label = "AWG 3.1 ($preset)"
                 updateProgress(ScanProgressState(presetLabel = label), "Сканирование $label...")
-                val res = runScanPreset(
-                    modeFlag = "-awg31",
-                    preset = preset,
-                    accountFile = accountFile,
+                val (resPair, err) = runScanPreset(
+                    proto = "awg31",
+                    genI1 = preset,
+                    extraJunkArgs = emptyList(),
+                    accountFile = acc,
                     settings = settings,
                     label = label
                 )
-                if (res != null && res.first.working.isNotEmpty()) {
-                    candidates.add(preset to res)
+                if (err != null) lastError = err
+                if (resPair != null && resPair.first.working.isNotEmpty()) {
+                    val shortTag = if (preset == "random") "rand" else preset
+                    candidates.add(shortTag to resPair)
                     presetsWithNodes++
-                    res.first.working.forEach { uniqueEndpoints.add(it.endpoint) }
+                    resPair.first.working.forEach { uniqueEndpoints.add(it.endpoint) }
                 }
                 if (presetsWithNodes >= 2 && uniqueEndpoints.size >= settings.count) {
                     break
@@ -148,30 +167,29 @@ class ScanService : Service() {
 
             if (uniqueEndpoints.size < settings.count) {
                 updateProgress(ScanProgressState(presetLabel = "find-junk"), "Подбор junk-параметров AWG 2.0...")
-                runWarpscout(
-                    args = listOf(
-                        "-find-junk",
-                        "-account", accountFile.absolutePath,
-                        "-sample", "6",
-                        "-no-color"
-                    ),
+                val junkRun = runWarpscout(
+                    args = listOf("find-junk", "-account", acc.absolutePath, "-sample", "6"),
                     timeoutMs = settings.presetTimeoutSec * 1000L,
                     presetLabel = "find-junk"
                 )
+                val junkArgs = parseFindJunkFlags(junkRun.output)
 
-                for (preset in listOf("stun", "rand")) {
+                for (preset in listOf("stun", "random")) {
                     val label = "AWG 2.0 ($preset)"
                     updateProgress(ScanProgressState(presetLabel = label), "Сканирование $label...")
-                    val res = runScanPreset(
-                        modeFlag = "-awg",
-                        preset = preset,
-                        accountFile = accountFile,
+                    val (resPair, err) = runScanPreset(
+                        proto = "awg",
+                        genI1 = if (junkArgs.contains("-i1")) null else preset,
+                        extraJunkArgs = junkArgs,
+                        accountFile = acc,
                         settings = settings,
                         label = label
                     )
-                    if (res != null && res.first.working.isNotEmpty()) {
-                        candidates.add("awg2_$preset" to res)
-                        res.first.working.forEach { uniqueEndpoints.add(it.endpoint) }
+                    if (err != null) lastError = err
+                    if (resPair != null && resPair.first.working.isNotEmpty()) {
+                        val shortTag = if (preset == "random") "awg2_rand" else "awg2_$preset"
+                        candidates.add(shortTag to resPair)
+                        resPair.first.working.forEach { uniqueEndpoints.add(it.endpoint) }
                     }
                     if (uniqueEndpoints.size >= settings.count) break
                 }
@@ -183,7 +201,7 @@ class ScanService : Service() {
                     it.copy(
                         isRunning = false,
                         statusText = "Рабочие узлы не найдены",
-                        errorText = "Не удалось найти рабочие эндпоинты WARP. Попробуйте отключить активный VPN или увеличить таймаут."
+                        errorText = lastError ?: "Не удалось найти рабочие эндпоинты WARP. Попробуйте отключить активный VPN или увеличить таймаут."
                     )
                 }
             } else {
@@ -194,42 +212,59 @@ class ScanService : Service() {
                     personalProxyYaml = settings.personalProxyYaml,
                     routeAiViaPersonal = settings.routeAiViaPersonal
                 )
-                store.saveLastYaml(yaml)
+                s.saveLastYaml(yaml)
                 _state.update {
                     it.copy(
                         isRunning = false,
                         picked = picked,
                         yamlText = yaml,
-                        statusText = "Готово: выбрано ${picked.size} узлов"
+                        statusText = "Готово: выбрано ${picked.size} узлов",
+                        errorText = null
                     )
                 }
             }
-        } catch (e: Exception) {
+        } catch (ce: CancellationException) {
+            _state.update { it.copy(isRunning = false, statusText = "Сканирование отменено") }
+            throw ce
+        } catch (t: Throwable) {
             _state.update {
                 it.copy(
                     isRunning = false,
                     statusText = "Ошибка сканирования",
-                    errorText = e.message ?: "Неизвестная ошибка"
+                    errorText = "${t::class.simpleName}: ${t.message ?: "неизвестная ошибка"}"
                 )
             }
         } finally {
-            store.persistAccountFile(accountFile)
+            val acc = accountFile
+            val s = store
+            if (acc != null && s != null) {
+                runCatching { s.persistAccountFile(acc) }
+            }
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
     }
 
     private suspend fun runScanPreset(
-        modeFlag: String,
-        preset: String,
+        proto: String,
+        genI1: String?,
+        extraJunkArgs: List<String>,
         accountFile: File,
         settings: AppSettings,
         label: String
-    ): Pair<WarpscoutResult, String>? {
+    ): Pair<Pair<WarpscoutResult, String>?, String?> {
+        val tplFile = File(cacheDir, "warp_tpl_${proto}_${genI1 ?: "junk"}.yaml")
+        runCatching { if (tplFile.exists()) tplFile.delete() }
+
         val args = buildList {
-            add(modeFlag)
-            add("-preset")
-            add(preset)
+            add("scan")
+            add("-p")
+            add(proto)
+            if (!genI1.isNullOrBlank()) {
+                add("-gen-i1")
+                add(genI1)
+            }
+            addAll(extraJunkArgs)
             add("-account")
             add(accountFile.absolutePath)
             add("-sample")
@@ -242,39 +277,44 @@ class ScanService : Service() {
                 add("-exclude-node")
                 add(settings.excludeNode.trim())
             }
+            add("-mtu")
+            add(settings.mtu.toString())
             add("-stream-json")
-            add("-format")
+            add("-conf")
+            add(tplFile.absolutePath)
+            add("-conf-type")
             add("mihomo")
-            add("-no-color")
+            add("-no-report")
         }
-        val output = runWarpscout(args, settings.presetTimeoutSec * 1000L, label)
+
+        val run = runWarpscout(args, settings.presetTimeoutSec * 1000L, label)
         var parsedResult: WarpscoutResult? = null
-        val yamlLines = mutableListOf<String>()
-        var inYaml = false
-        for (line in output.lines()) {
+        var streamError: String? = null
+        var progress = ScanProgressState(presetLabel = label)
+        for (line in run.output.lines()) {
             val trimmed = line.trim()
             if (trimmed.startsWith("{")) {
-                val (_, res) = YamlBuilder.parseStreamLine(trimmed, _state.value.progress)
+                val (next, res) = YamlBuilder.parseStreamLine(trimmed, progress)
+                progress = next
+                if (next.lastError != null) streamError = next.lastError
                 if (res != null) parsedResult = res
-            } else {
-                if (trimmed.startsWith("proxies:") || trimmed.startsWith("- name:")) {
-                    inYaml = true
-                }
-                if (inYaml) {
-                    yamlLines.add(line)
-                }
             }
         }
-        val tpl = yamlLines.joinToString("\n").trim()
-        val res = parsedResult ?: return null
-        return res to tpl
+        val tpl = runCatching { if (tplFile.exists()) tplFile.readText().trim() else "" }.getOrDefault("")
+        runCatching { if (tplFile.exists()) tplFile.delete() }
+
+        val err = streamError ?: run.error
+        val res = parsedResult ?: return null to err
+        return (res to tpl) to err
     }
+
+    private data class GoRunResult(val output: String, val error: String?)
 
     private suspend fun runWarpscout(
         args: List<String>,
         timeoutMs: Long,
         presetLabel: String
-    ): String {
+    ): GoRunResult {
         val argsJson = Json.encodeToString(ListSerializer(String.serializer()), args)
         val tmpDir = cacheDir.absolutePath
         var localProgress = ScanProgressState(presetLabel = presetLabel)
@@ -288,14 +328,40 @@ class ScanService : Service() {
                 }
             }
         }
-        val result = withTimeoutOrNull(timeoutMs) {
-            runCatching { Mobileapi.runArgs(argsJson, tmpDir, listener) }.getOrDefault("")
+
+        val timeoutJob = serviceScope.launch {
+            delay(timeoutMs)
+            runCatching { Mobileapi.cancelCurrent() }
         }
-        if (result == null) {
-            Mobileapi.cancelCurrent()
-            return ""
+
+        return try {
+            val out = Mobileapi.runArgs(argsJson, tmpDir, listener)
+            GoRunResult(out, null)
+        } catch (t: Throwable) {
+            GoRunResult("", "${t::class.simpleName}: ${t.message ?: "ошибка Go-ядра"}")
+        } finally {
+            timeoutJob.cancel()
         }
-        return result
+    }
+
+    private fun parseFindJunkFlags(output: String): List<String> {
+        val flags = mutableListOf<String>()
+        for (flagName in listOf("-jc", "-jmin", "-jmax")) {
+            val m = Regex("""$flagName\s+(\d+)""").find(output)
+            if (m != null) {
+                flags.add(flagName)
+                flags.add(m.groupValues[1])
+            }
+        }
+        val i1Match = Regex("""-i1\s+(?:"([^"]+)"|'([^']+)'|(\S+))""").find(output)
+        if (i1Match != null) {
+            val valStr = i1Match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }
+            if (!valStr.isNullOrBlank()) {
+                flags.add("-i1")
+                flags.add(valStr)
+            }
+        }
+        return flags
     }
 
     private fun updateProgress(progress: ScanProgressState, statusText: String) {

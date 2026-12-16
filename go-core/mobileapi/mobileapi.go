@@ -39,6 +39,7 @@ func RunArgs(argsJson string, tmpDir string, listener ProgressListener) (res str
 	if tmpDir != "" {
 		_ = os.Setenv("TMPDIR", tmpDir)
 	}
+	_ = os.Setenv("NO_COLOR", "1")
 
 	origArgs := os.Args
 	origStdout := os.Stdout

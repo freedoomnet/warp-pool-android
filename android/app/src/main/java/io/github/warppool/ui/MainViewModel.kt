@@ -58,7 +58,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val intent = Intent(ctx, ScanService::class.java).apply {
             action = ScanService.ACTION_START
         }
-        ContextCompat.startForegroundService(ctx, intent)
+        try {
+            ContextCompat.startForegroundService(ctx, intent)
+        } catch (t: Throwable) {
+            _messages.tryEmit("Не удалось запустить сервис: ${t.message ?: t::class.simpleName}")
+        }
     }
 
     fun stopScan() {
@@ -66,7 +70,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val intent = Intent(ctx, ScanService::class.java).apply {
             action = ScanService.ACTION_STOP
         }
-        ctx.startService(intent)
+        runCatching { ctx.startService(intent) }
     }
 
     fun saveSettings(updated: AppSettings) {

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Fetch vernette/warpscout and adapt its `package main` into `go-core/warpscoutcore` for gomobile bind."""
 import argparse
 import re
@@ -61,10 +61,20 @@ func CancelActive() {
 
 
 def transform_go_source(src: str, is_main_go: bool = False) -> str:
-    """Rewrite package main -> warpscoutcore and intercept os.Exit / signal.NotifyContext."""
+    """Rewrite package main -> warpscoutcore and intercept os.Exit / flag.ExitOnError / cancel context."""
     out = re.sub(r"(?m)^package\s+main\b", "package warpscoutcore", src, count=1)
     out = re.sub(r"\bos\.Exit\s*\(", "mobileExit(", out)
     out = re.sub(r"\bsignal\.NotifyContext\s*\(", "mobileNotifyContext(", out)
+    out = out.replace("flag.ExitOnError", "flag.ContinueOnError")
+    out = out.replace(
+        "fs.Parse(os.Args[2:])",
+        "if err := fs.Parse(os.Args[2:]); err != nil { fmt.Fprintln(os.Stderr, err); mobileExit(2) }",
+    )
+    out = re.sub(
+        r"ctx,\s*cancel\s*:=\s*context\.WithCancel\(\s*context\.Background\(\)\s*\)",
+        "ctx, cancel := mobileNotifyContext(context.Background())",
+        out,
+    )
     if is_main_go:
         out = re.sub(r"(?m)^func\s+main\s*\(\s*\)", "func RunCLI()", out)
     # Remove unused os/signal import if signal.NotifyContext was the only usage
@@ -89,7 +99,8 @@ def prepare(tag: str) -> None:
         if go_file.name.endswith("_test.go"):
             continue
         text = go_file.read_text(encoding="utf-8")
-        transformed = transform_go_source(text, is_main_go=bool(re.search(r"(?m)^func\s+main\s*\(\s*\)", text)))
+        has_main = bool(re.search(r"(?m)^func\s+main\s*\(\s*\)", text))
+        transformed = transform_go_source(text, is_main_go=has_main)
         (OUT_DIR / go_file.name).write_text(transformed, encoding="utf-8")
 
     (OUT_DIR / "mobile_helpers.go").write_text(HELPERS_GO, encoding="utf-8")
@@ -107,14 +118,28 @@ def prepare(tag: str) -> None:
 
 
 def self_test() -> None:
-    sample = 'package main\nimport (\n\t"os"\n\t"os/signal"\n)\nfunc main() {\n\tctx, stop := signal.NotifyContext(bg, os.Interrupt)\n\tos.Exit(1)\n}\n'
+    sample = (
+        'package main\nimport (\n\t"context"\n\t"flag"\n\t"fmt"\n\t"os"\n\t"os/signal"\n)\n'
+        'func main() {\n'
+        '\tfs := flag.NewFlagSet("scan", flag.ExitOnError)\n'
+        '\tfs.Parse(os.Args[2:])\n'
+        '\tctx, cancel := context.WithCancel(context.Background())\n'
+        '\t_, _ = signal.NotifyContext(ctx, os.Interrupt)\n'
+        '\tdefer cancel()\n'
+        '\tos.Exit(1)\n'
+        '}\n'
+    )
     res = transform_go_source(sample, is_main_go=True)
     assert "package warpscoutcore" in res
     assert "func RunCLI()" in res
-    assert "mobileNotifyContext(" in res
+    assert "flag.ContinueOnError" in res
+    assert "flag.ExitOnError" not in res
+    assert "if err := fs.Parse(os.Args[2:]); err != nil { fmt.Fprintln(os.Stderr, err); mobileExit(2) }" in res
+    assert "ctx, cancel := mobileNotifyContext(context.Background())" in res
+    assert "mobileNotifyContext(ctx, os.Interrupt)" in res
     assert "mobileExit(1)" in res
     assert '"os/signal"' not in res
-    print("self_test passed: warpscout package/exit/signal transform verified.")
+    print("self_test passed: warpscout package/exit/flag/context transform verified.")
 
 
 def main() -> None:
