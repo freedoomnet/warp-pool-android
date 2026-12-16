@@ -1,0 +1,22 @@
+# Build & IDE artifacts
+*.apk
+*.aab
+*.aar
+*.jar
+*.keystore
+*.jks
+local.properties
+.gradle/
+.idea/
+android/build/
+android/app/build/
+android/app/libs/
+
+# Temporary upstream checkout
+warpscout-src/
+go-core/warpscoutcore/
+go-core/go.sum
+
+# OS files
+.DS_Store
+Thumbs.db

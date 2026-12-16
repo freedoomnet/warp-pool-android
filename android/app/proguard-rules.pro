@@ -1,0 +1,2 @@
+-keep class mobileapi.** { *; }
+-keep class go.** { *; }
