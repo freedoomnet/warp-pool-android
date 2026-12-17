@@ -172,7 +172,7 @@ class ScanService : Service() {
                     timeoutMs = settings.presetTimeoutSec * 1000L,
                     presetLabel = "find-junk"
                 )
-                val junkArgs = parseFindJunkFlags(junkRun.output)
+                val junkArgs = YamlBuilder.parseFindJunkFlags(junkRun.output)
 
                 for (preset in listOf("stun", "random")) {
                     val label = "AWG 2.0 ($preset)"
@@ -342,26 +342,6 @@ class ScanService : Service() {
         } finally {
             timeoutJob.cancel()
         }
-    }
-
-    private fun parseFindJunkFlags(output: String): List<String> {
-        val flags = mutableListOf<String>()
-        for (flagName in listOf("-jc", "-jmin", "-jmax")) {
-            val m = Regex("""$flagName\s+(\d+)""").find(output)
-            if (m != null) {
-                flags.add(flagName)
-                flags.add(m.groupValues[1])
-            }
-        }
-        val i1Match = Regex("""-i1\s+(?:"([^"]+)"|'([^']+)'|(\S+))""").find(output)
-        if (i1Match != null) {
-            val valStr = i1Match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }
-            if (!valStr.isNullOrBlank()) {
-                flags.add("-i1")
-                flags.add(valStr)
-            }
-        }
-        return flags
     }
 
     private fun updateProgress(progress: ScanProgressState, statusText: String) {

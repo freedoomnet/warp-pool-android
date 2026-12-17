@@ -47,7 +47,7 @@ class YamlBuilderTest {
         assertEquals(null, r1)
 
         val (p2, _) = YamlBuilder.parseStreamLine(
-            """{"event":"endpoint","endpoint":{"endpoint":"162.159.192.1:2408","node":null,"seen_as":null,"torn":false}}""",
+            """{"event":"endpoint","endpoint":{"endpoint":"162.159.192.1:2408","node":null,"seen_as":null,"ping_ms":4.667,"tun_ping_ms":null,"loss_pct":null,"speed_mbps":null,"measured":false,"torn":false}}""",
             p1
         )
         assertEquals(1, p2.okCount)
@@ -59,21 +59,22 @@ class YamlBuilderTest {
         assertEquals("network unreachable", pErr.lastError)
 
         val (_, r3) = YamlBuilder.parseStreamLine(
-            """{"event":"done","result":{"working":[{"endpoint":"162.159.192.1:2408","ip":"162.159.192.1","port":2408,"node":null,"seen_as":null,"tun_ping_ms":42,"loss_pct":0.0}]}}""",
+            """{"event":"done","result":{"working":[{"endpoint":"162.159.192.1:2408","ip":"162.159.192.1","port":2408,"node":null,"seen_as":null,"ping_ms":20.824,"tun_ping_ms":42,"loss_pct":0.0}]}}""",
             pErr
         )
         assertNotNull(r3)
         assertEquals(1, r3!!.working.size)
+        assertEquals(20.824, r3!!.working[0].pingMs)
     }
 
     @Test
     fun pickDiverse_balancesNodesAndDeduplicates() {
         val res = WarpscoutResult(
             working = listOf(
-                WarpscoutEndpoint("1.1.1.1:2408", "1.1.1.1", 2408, "FRA", "DE", tunPingMs = 30, lossPct = 0.0),
-                WarpscoutEndpoint("1.1.1.2:2408", "1.1.1.2", 2408, "FRA", "DE", tunPingMs = 35, lossPct = 0.0),
-                WarpscoutEndpoint("1.1.1.1:2408", "1.1.1.1", 2408, "FRA", "DE", tunPingMs = 30, lossPct = 0.0),
-                WarpscoutEndpoint("2.2.2.2:500", "2.2.2.2", 500, "AMS", "NL", tunPingMs = 50, lossPct = 0.0)
+                WarpscoutEndpoint("1.1.1.1:2408", "1.1.1.1", 2408, "FRA", "DE", tunPingMs = 30.0, lossPct = 0.0),
+                WarpscoutEndpoint("1.1.1.2:2408", "1.1.1.2", 2408, "FRA", "DE", tunPingMs = 35.5, lossPct = 0.0),
+                WarpscoutEndpoint("1.1.1.1:2408", "1.1.1.1", 2408, "FRA", "DE", tunPingMs = 30.0, lossPct = 0.0),
+                WarpscoutEndpoint("2.2.2.2:500", "2.2.2.2", 500, "AMS", "NL", tunPingMs = 50.0, lossPct = 0.0)
             )
         )
         val picked = YamlBuilder.pickDiverse(listOf("quic" to (res to sampleTemplate)), count = 3)
@@ -87,7 +88,7 @@ class YamlBuilderTest {
     fun buildYaml_replacesNestedPeerServerPortAndIncludesAiRules() {
         val candidate = ProbeCandidate(
             presetName = "quic",
-            endpoint = WarpscoutEndpoint("162.159.195.10:500", "162.159.195.10", 500, "AMS", "NL", tunPingMs = 40, lossPct = 0.0),
+            endpoint = WarpscoutEndpoint("162.159.195.10:500", "162.159.195.10", 500, "AMS", "NL", tunPingMs = 40.0, lossPct = 0.0),
             mihomoTemplate = sampleTemplate
         )
         val personal = """
@@ -118,7 +119,7 @@ class YamlBuilderTest {
     fun buildYaml_proxiesOnlyOmitsGroupsAndRules() {
         val candidate = ProbeCandidate(
             presetName = "stun",
-            endpoint = WarpscoutEndpoint("162.159.195.11:500", "162.159.195.11", 500, null, null, tunPingMs = 25, lossPct = 0.0),
+            endpoint = WarpscoutEndpoint("162.159.195.11:500", "162.159.195.11", 500, null, null, tunPingMs = 25.0, lossPct = 0.0),
             mihomoTemplate = sampleTemplate
         )
         val yaml = YamlBuilder.buildYaml(picked = listOf(candidate), proxiesOnly = true)
