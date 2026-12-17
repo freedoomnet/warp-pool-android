@@ -14,8 +14,8 @@ android {
         applicationId = "io.github.warppool"
         minSdk = 29
         targetSdk = 36
-        versionCode = 4
-        versionName = "1.0.3"
+        versionCode = 7
+        versionName = "1.0.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         val abiProp = project.findProperty("abiFilter")?.toString() ?: "arm64-v8a"

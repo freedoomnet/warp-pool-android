@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.util.Log
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,10 +21,19 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
 object ExportHelper {
+    private const val TAG = "WarpPoolImport"
     private const val FILE_NAME = "warp_pool.yaml"
+    private const val AWG_FILE_NAME = "warp_awg.conf"
+    private const val FIXED_PORT = 18923
 
-    fun writeToDownloads(context: Context, yamlText: String): Uri? {
-        val bytes = yamlText.toByteArray(StandardCharsets.UTF_8)
+    fun writeToDownloads(context: Context, yamlText: String): Uri? =
+        writeFileToDownloads(context, FILE_NAME, "application/x-yaml", yamlText)
+
+    fun writeAmneziaConfToDownloads(context: Context, confText: String): Uri? =
+        writeFileToDownloads(context, AWG_FILE_NAME, "text/plain", confText)
+
+    fun writeFileToDownloads(context: Context, fileName: String, mimeType: String, content: String): Uri? {
+        val bytes = content.toByteArray(StandardCharsets.UTF_8)
         val resolver = context.contentResolver
         val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val relPath = "${Environment.DIRECTORY_DOWNLOADS}/"
@@ -32,7 +42,7 @@ object ExportHelper {
             collection,
             arrayOf(MediaStore.Downloads._ID),
             "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} = ?",
-            arrayOf(FILE_NAME, relPath),
+            arrayOf(fileName, relPath),
             null
         )?.use { cursor ->
             if (cursor.moveToFirst()) {
@@ -56,8 +66,8 @@ object ExportHelper {
         }
 
         val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, FILE_NAME)
-            put(MediaStore.Downloads.MIME_TYPE, "application/x-yaml")
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
@@ -74,26 +84,37 @@ object ExportHelper {
         return newUri
     }
 
-    fun shareYamlFile(context: Context, yamlText: String) {
+    fun shareYamlFile(context: Context, yamlText: String) =
+        shareTextFile(context, FILE_NAME, "text/yaml", yamlText)
+
+    fun shareAmneziaConf(context: Context, confText: String) =
+        shareTextFile(context, AWG_FILE_NAME, "text/plain", confText)
+
+    private fun shareTextFile(context: Context, fileName: String, mimeType: String, content: String) {
         val dir = File(context.filesDir, "exports").apply { mkdirs() }
-        val file = File(dir, FILE_NAME).apply { writeText(yamlText) }
+        val file = File(dir, fileName).apply { writeText(content) }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/yaml"
+            type = mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(intent, "Экспорт $FILE_NAME").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        context.startActivity(Intent.createChooser(intent, "Экспорт $fileName").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     /**
-     * Serves YAML briefly on 127.0.0.1 and fires flclash/flclashx/clash install-config deep link.
-     * Falls back to Share sheet if no compatible client handles the deep link.
+     * Serves YAML briefly on 127.0.0.1 using a fixed port (so FlClash keeps the same profile URL)
+     * and launches FlClash / FlClashX explicitly to avoid Android 11+ resolveActivity visibility issues.
      */
     fun oneTapImportFlClash(context: Context, yamlText: String, scope: CoroutineScope) {
         val payload = yamlText.toByteArray(StandardCharsets.UTF_8)
         scope.launch(Dispatchers.IO) {
-            val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+            val server = runCatching {
+                ServerSocket(FIXED_PORT, 4, InetAddress.getByName("127.0.0.1")).apply { reuseAddress = true }
+            }.getOrElse {
+                Log.w(TAG, "Fixed port $FIXED_PORT busy, falling back to ephemeral port", it)
+                ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+            }
             val port = server.localPort
             val serverJob = launch {
                 runCatching {
@@ -117,25 +138,38 @@ object ExportHelper {
             }
 
             val encodedUrl = URLEncoder.encode("http://127.0.0.1:$port/$FILE_NAME", "UTF-8")
-            val uri = Uri.parse("flclash://install-config?url=$encodedUrl")
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val packages = listOf("com.follow.clash", "com.follow.clashx")
-            var launched = packages.any { pkg ->
+            val explicitTargets = listOf(
+                "com.follow.clash" to "flclash",
+                "com.follow.clashx" to "flclashx"
+            )
+            var launched = false
+            for ((pkg, scheme) in explicitTargets) {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("$scheme://install-config?url=$encodedUrl")).apply {
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
                 try {
-                    context.startActivity(Intent(intent).setPackage(pkg))
-                    true
+                    context.startActivity(intent)
+                    launched = true
+                    break
                 } catch (t: Throwable) {
-                    android.util.Log.w("WarpPoolImport", "no handler in $pkg: $t")
-                    false
+                    Log.w(TAG, "Direct launch failed for $pkg ($scheme)", t)
                 }
             }
+
             if (!launched) {
-                try {
-                    context.startActivity(Intent(intent))
-                    launched = true
-                } catch (_: Throwable) {
+                val genericSchemes = listOf("flclash", "flclashx", "clash", "clashmeta")
+                for (scheme in genericSchemes) {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("$scheme://install-config?url=$encodedUrl")).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    try {
+                        context.startActivity(intent)
+                        launched = true
+                        break
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Generic launch failed for $scheme", t)
+                    }
                 }
             }
 

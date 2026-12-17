@@ -33,7 +33,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -67,7 +70,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.warppool.data.AppSettings
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MainScreen(vm: MainViewModel = viewModel()) {
     val scanState by vm.scanState.collectAsStateWithLifecycle()
@@ -75,6 +78,9 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
     val hasAccount by vm.hasAccount.collectAsStateWithLifecycle()
     val lastYaml by vm.lastYaml.collectAsStateWithLifecycle()
     val vpnActive by vm.vpnActive.collectAsStateWithLifecycle()
+    val isFetchingDomains by vm.isFetchingDomains.collectAsStateWithLifecycle()
+    val availablePresets by vm.availablePresets.collectAsStateWithLifecycle()
+    val isFetchingCatalog by vm.isFetchingCatalog.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -142,7 +148,8 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
                 onStopScan = vm::stopScan,
                 onOneTapFlClash = { vm.oneTapFlClash(activeYaml) },
                 onSaveDownloads = { vm.saveToDownloads(activeYaml) },
-                onShare = { vm.shareYaml(activeYaml) }
+                onShare = { vm.shareYaml(activeYaml) },
+                onExportAmnezia = vm::exportAmneziaConf
             )
         } else {
             SettingsTab(
@@ -159,7 +166,12 @@ fun MainScreen(vm: MainViewModel = viewModel()) {
                         }
                     }
                 },
-                onClearAccount = vm::clearAccount
+                onClearAccount = vm::clearAccount,
+                isFetchingDomains = isFetchingDomains,
+                onFetchDomains = vm::fetchDomainList,
+                availablePresets = availablePresets,
+                isFetchingCatalog = isFetchingCatalog,
+                onRefreshCatalog = vm::refreshPresetCatalog
             )
         }
     }
@@ -182,7 +194,8 @@ private fun ScanTab(
     onStopScan: () -> Unit,
     onOneTapFlClash: () -> Unit,
     onSaveDownloads: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    onExportAmnezia: (io.github.warppool.data.ProbeCandidate) -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -312,6 +325,14 @@ private fun ScanTab(
                                 Spacer(Modifier.width(6.dp))
                                 Text("В Загрузки")
                             }
+                            if (picked.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { onExportAmnezia(picked.first()) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("AWG .conf")
+                                }
+                            }
                             IconButton(onClick = onShare) {
                                 Icon(Icons.Rounded.Share, contentDescription = "Поделиться")
                             }
@@ -353,11 +374,16 @@ private fun ScanTab(
                         }
                         val pingStr = ep.tunPingMs?.let { "${it.toInt()} ms" } ?: ep.pingMs?.let { "${it.toInt()} ms" } ?: "—"
                         val lossStr = ep.lossPct?.let { "${it.toInt()}%" } ?: "0%"
-                        Text(
-                            "$pingStr / $lossStr",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                "$pingStr / $lossStr",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            TextButton(onClick = { onExportAmnezia(item) }) {
+                                Text(".conf", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                 }
             }
@@ -373,7 +399,12 @@ private fun SettingsTab(
     onSaveSettings: (AppSettings) -> Unit,
     onImportAccount: (String) -> Unit,
     onCopyAccount: () -> Unit,
-    onClearAccount: () -> Unit
+    onClearAccount: () -> Unit,
+    isFetchingDomains: Boolean,
+    onFetchDomains: (String) -> Unit,
+    availablePresets: List<io.github.warppool.data.DomainListPreset>,
+    isFetchingCatalog: Boolean,
+    onRefreshCatalog: () -> Unit
 ) {
     var countStr by remember(settings) { mutableStateOf(settings.count.toString()) }
     var sampleStr by remember(settings) { mutableStateOf(settings.sample.toString()) }
@@ -384,6 +415,12 @@ private fun SettingsTab(
     var proxiesOnly by remember(settings) { mutableStateOf(settings.proxiesOnly) }
     var routeAiViaPersonal by remember(settings) { mutableStateOf(settings.routeAiViaPersonal) }
     var personalProxyYaml by remember(settings) { mutableStateOf(settings.personalProxyYaml) }
+    var customDnsEnabled by remember(settings) { mutableStateOf(settings.customDnsEnabled) }
+    var defaultDns by remember(settings) { mutableStateOf(settings.defaultDns) }
+    var routeAiViaSmartDns by remember(settings) { mutableStateOf(settings.routeAiViaSmartDns) }
+    var aiSmartDns by remember(settings) { mutableStateOf(settings.aiSmartDns) }
+    var domainListUrl by remember(settings) { mutableStateOf(settings.domainListUrl) }
+    var customAiDomains by remember(settings) { mutableStateOf(settings.customAiDomains) }
     var showImportDialog by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
 
@@ -532,6 +569,152 @@ private fun SettingsTab(
             )
         }
         item {
+            Spacer(Modifier.height(4.dp))
+            Text("Редактор DNS (в подписку)", style = MaterialTheme.typography.titleMedium)
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Добавить блок dns: в YAML", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Встроенный DNS с default-nameserver и nameserver",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = customDnsEnabled, onCheckedChange = { customDnsEnabled = it })
+            }
+        }
+        if (customDnsEnabled) {
+            item {
+                OutlinedTextField(
+                    value = defaultDns,
+                    onValueChange = { defaultDns = it },
+                    label = { Text("Основные DNS (через запятую или с новой строки)") },
+                    placeholder = { Text("1.1.1.1\n8.8.8.8") },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("AI-домены через Smart DNS (DIRECT)", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Пишет nameserver-policy и отправляет AI-домены в DIRECT (если не задан личный прокси)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = routeAiViaSmartDns, onCheckedChange = { routeAiViaSmartDns = it })
+                }
+            }
+            if (routeAiViaSmartDns) {
+                item {
+                    OutlinedTextField(
+                        value = aiSmartDns,
+                        onValueChange = { aiSmartDns = it },
+                        label = { Text("Smart DNS для AI (IP или https://.../dns-query)") },
+                        placeholder = { Text("https://example.com/dns-query") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+        item {
+            Spacer(Modifier.height(4.dp))
+            Text("Списки доменов для AI", style = MaterialTheme.typography.titleMedium)
+        }
+        item {
+            val cachedCount = remember(settings.cachedRemoteDomains) {
+                io.github.warppool.data.YamlBuilder.parseDomainList(settings.cachedRemoteDomains).size
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Готовые списки (${availablePresets.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        enabled = !isFetchingCatalog,
+                        onClick = onRefreshCatalog
+                    ) {
+                        Text(if (isFetchingCatalog) "Загрузка..." else "Обновить каталог")
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    availablePresets.forEach { preset ->
+                        val activeUrls = io.github.warppool.data.YamlBuilder.parseUrlList(domainListUrl)
+                        val selected = activeUrls.contains(preset.url)
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                val next = if (selected) activeUrls - preset.url else activeUrls + preset.url
+                                domainListUrl = next.joinToString("\n")
+                            },
+                            label = { Text(preset.label) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = domainListUrl,
+                    onValueChange = { domainListUrl = it },
+                    label = { Text("URL списков (по одному на строку)") },
+                    placeholder = { Text("https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Services/google_ai.lst") },
+                    minLines = 2,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (cachedCount > 0) "Загружено: $cachedCount доменов (+ встроенные)"
+                        else "Используется встроенный список (+ ваши)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        enabled = !isFetchingDomains && domainListUrl.isNotBlank(),
+                        onClick = { onFetchDomains(domainListUrl) }
+                    ) {
+                        Text(if (isFetchingDomains) "Загрузка..." else "Обновить списки")
+                    }
+                }
+                OutlinedTextField(
+                    value = customAiDomains,
+                    onValueChange = { customAiDomains = it },
+                    label = { Text("Свои домены (через запятую или с новой строки)") },
+                    placeholder = { Text("my-ai.example.com\nchat.internal.org") },
+                    minLines = 2,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        item {
             Button(
                 onClick = {
                     onSaveSettings(
@@ -544,7 +727,13 @@ private fun SettingsTab(
                             excludeNode = excludeNode.trim(),
                             proxiesOnly = proxiesOnly,
                             routeAiViaPersonal = routeAiViaPersonal,
-                            personalProxyYaml = personalProxyYaml
+                            personalProxyYaml = personalProxyYaml,
+                            customDnsEnabled = customDnsEnabled,
+                            defaultDns = defaultDns.trim(),
+                            routeAiViaSmartDns = routeAiViaSmartDns,
+                            aiSmartDns = aiSmartDns.trim(),
+                            domainListUrl = domainListUrl.trim(),
+                            customAiDomains = customAiDomains.trim()
                         )
                     )
                 },

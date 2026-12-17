@@ -12,6 +12,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import io.github.warppool.MainActivity
@@ -39,6 +40,7 @@ import kotlinx.serialization.json.Json
 import mobileapi.Mobileapi
 import mobileapi.ProgressListener
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ScanServiceState(
     val isRunning: Boolean = false,
@@ -53,16 +55,19 @@ class ScanService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var scanJob: Job? = null
+    private val userCancelled = AtomicBoolean(false)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                userCancelled.set(true)
                 cancelScan("Сканирование остановлено")
                 return START_NOT_STICKY
             }
             ACTION_START, null -> {
+                userCancelled.set(false)
                 ensureChannel()
                 ServiceCompat.startForeground(
                     this,
@@ -81,6 +86,7 @@ class ScanService : Service() {
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        userCancelled.set(true)
         cancelScan("Ограничение времени фоновой службы Android")
     }
 
@@ -124,7 +130,11 @@ class ScanService : Service() {
                     presetLabel = "register"
                 )
                 if (!acc.exists()) {
-                    val detail = regRun.error ?: regRun.output.lines().lastOrNull { it.isNotBlank() } ?: "файл аккаунта не создан"
+                    val detail = when {
+                        regRun.timedOut -> "Таймаут регистрации WARP"
+                        regRun.cancelled -> "Регистрация отменена"
+                        else -> regRun.error ?: regRun.output.lines().lastOrNull { it.isNotBlank() } ?: "файл аккаунта не создан"
+                    }
                     _state.update {
                         it.copy(
                             isRunning = false,
@@ -143,6 +153,7 @@ class ScanService : Service() {
 
             val awg31Presets = listOf("quic", "stun", "sip", "random")
             for (preset in awg31Presets) {
+                if (userCancelled.get()) break
                 val label = "AWG 3.1 ($preset)"
                 updateProgress(ScanProgressState(presetLabel = label), "Сканирование $label...")
                 val (resPair, err) = runScanPreset(
@@ -153,7 +164,10 @@ class ScanService : Service() {
                     settings = settings,
                     label = label
                 )
-                if (err != null) lastError = err
+                if (err != null && resPair == null) {
+                    lastError = err
+                    Log.w(TAG, "$label failed: $err")
+                }
                 if (resPair != null && resPair.first.working.isNotEmpty()) {
                     val shortTag = if (preset == "random") "rand" else preset
                     candidates.add(shortTag to resPair)
@@ -165,34 +179,55 @@ class ScanService : Service() {
                 }
             }
 
-            if (uniqueEndpoints.size < settings.count) {
+            if (!userCancelled.get() && uniqueEndpoints.size < settings.count) {
                 updateProgress(ScanProgressState(presetLabel = "find-junk"), "Подбор junk-параметров AWG 2.0...")
                 val junkRun = runWarpscout(
                     args = listOf("find-junk", "-account", acc.absolutePath, "-sample", "6"),
-                    timeoutMs = settings.presetTimeoutSec * 1000L,
+                    timeoutMs = FIND_JUNK_TIMEOUT_MS,
                     presetLabel = "find-junk"
                 )
                 val junkArgs = YamlBuilder.parseFindJunkFlags(junkRun.output)
-
-                for (preset in listOf("stun", "random")) {
-                    val label = "AWG 2.0 ($preset)"
-                    updateProgress(ScanProgressState(presetLabel = label), "Сканирование $label...")
-                    val (resPair, err) = runScanPreset(
-                        proto = "awg",
-                        genI1 = if (junkArgs.contains("-i1")) null else preset,
-                        extraJunkArgs = junkArgs,
-                        accountFile = acc,
-                        settings = settings,
-                        label = label
-                    )
-                    if (err != null) lastError = err
-                    if (resPair != null && resPair.first.working.isNotEmpty()) {
-                        val shortTag = if (preset == "random") "awg2_rand" else "awg2_$preset"
-                        candidates.add(shortTag to resPair)
-                        resPair.first.working.forEach { uniqueEndpoints.add(it.endpoint) }
+                if (junkRun.error != null || junkRun.timedOut || junkRun.cancelled || junkArgs.isEmpty()) {
+                    val reason = when {
+                        junkRun.cancelled -> "find-junk отменён"
+                        junkRun.timedOut -> "Таймаут find-junk (5 мин)"
+                        junkRun.error != null -> "find-junk: ${junkRun.error}"
+                        else -> "find-junk не подобрал junk-параметры — AWG 2.0 пропущен"
                     }
-                    if (uniqueEndpoints.size >= settings.count) break
+                    Log.w(TAG, reason)
+                    if (candidates.isEmpty()) {
+                        lastError = reason
+                    }
+                } else {
+                    for (preset in listOf("stun", "random")) {
+                        if (userCancelled.get()) break
+                        val label = "AWG 2.0 ($preset)"
+                        updateProgress(ScanProgressState(presetLabel = label), "Сканирование $label...")
+                        val (resPair, err) = runScanPreset(
+                            proto = "awg",
+                            genI1 = if (junkArgs.contains("-i1")) null else preset,
+                            extraJunkArgs = junkArgs,
+                            accountFile = acc,
+                            settings = settings,
+                            label = label
+                        )
+                        if (err != null && resPair == null) {
+                            lastError = err
+                            Log.w(TAG, "$label failed: $err")
+                        }
+                        if (resPair != null && resPair.first.working.isNotEmpty()) {
+                            val shortTag = if (preset == "random") "awg2_rand" else "awg2_$preset"
+                            candidates.add(shortTag to resPair)
+                            resPair.first.working.forEach { uniqueEndpoints.add(it.endpoint) }
+                        }
+                        if (uniqueEndpoints.size >= settings.count) break
+                    }
                 }
+            }
+
+            if (userCancelled.get()) {
+                _state.update { it.copy(isRunning = false, statusText = "Сканирование отменено") }
+                return
             }
 
             val picked = YamlBuilder.pickDiverse(candidates, settings.count)
@@ -210,7 +245,13 @@ class ScanService : Service() {
                     mtu = settings.mtu,
                     proxiesOnly = settings.proxiesOnly,
                     personalProxyYaml = settings.personalProxyYaml,
-                    routeAiViaPersonal = settings.routeAiViaPersonal
+                    routeAiViaPersonal = settings.routeAiViaPersonal,
+                    customDnsEnabled = settings.customDnsEnabled,
+                    defaultDns = settings.defaultDns,
+                    routeAiViaSmartDns = settings.routeAiViaSmartDns,
+                    aiSmartDns = settings.aiSmartDns,
+                    cachedRemoteDomains = settings.cachedRemoteDomains,
+                    customAiDomains = settings.customAiDomains
                 )
                 s.saveLastYaml(yaml)
                 _state.update {
@@ -227,6 +268,7 @@ class ScanService : Service() {
             _state.update { it.copy(isRunning = false, statusText = "Сканирование отменено") }
             throw ce
         } catch (t: Throwable) {
+            Log.e(TAG, "runCascade failed", t)
             _state.update {
                 it.copy(
                     isRunning = false,
@@ -303,12 +345,21 @@ class ScanService : Service() {
         val tpl = runCatching { if (tplFile.exists()) tplFile.readText().trim() else "" }.getOrDefault("")
         runCatching { if (tplFile.exists()) tplFile.delete() }
 
-        val err = streamError ?: run.error
+        val err = when {
+            run.cancelled -> null
+            run.timedOut -> "Таймаут пресета $label (${settings.presetTimeoutSec} с)"
+            else -> streamError ?: run.error
+        }
         val res = parsedResult ?: return null to err
         return (res to tpl) to err
     }
 
-    private data class GoRunResult(val output: String, val error: String?)
+    private data class GoRunResult(
+        val output: String,
+        val error: String?,
+        val timedOut: Boolean = false,
+        val cancelled: Boolean = false
+    )
 
     private suspend fun runWarpscout(
         args: List<String>,
@@ -318,6 +369,8 @@ class ScanService : Service() {
         val argsJson = Json.encodeToString(ListSerializer(String.serializer()), args)
         val tmpDir = cacheDir.absolutePath
         var localProgress = ScanProgressState(presetLabel = presetLabel)
+        val timedOut = AtomicBoolean(false)
+
         val listener = object : ProgressListener {
             override fun onLine(line: String) {
                 val (next, _) = YamlBuilder.parseStreamLine(line, localProgress)
@@ -331,14 +384,25 @@ class ScanService : Service() {
 
         val timeoutJob = serviceScope.launch {
             delay(timeoutMs)
+            timedOut.set(true)
             runCatching { Mobileapi.cancelCurrent() }
         }
 
         return try {
             val out = Mobileapi.runArgs(argsJson, tmpDir, listener)
-            GoRunResult(out, null)
+            GoRunResult(
+                output = out,
+                error = null,
+                timedOut = timedOut.get(),
+                cancelled = userCancelled.get()
+            )
         } catch (t: Throwable) {
-            GoRunResult("", "${t::class.simpleName}: ${t.message ?: "ошибка Go-ядра"}")
+            GoRunResult(
+                output = "",
+                error = if (timedOut.get() || userCancelled.get()) null else "${t::class.simpleName}: ${t.message ?: "ошибка Go-ядра"}",
+                timedOut = timedOut.get(),
+                cancelled = userCancelled.get()
+            )
         } finally {
             timeoutJob.cancel()
         }
@@ -384,6 +448,8 @@ class ScanService : Service() {
     }
 
     companion object {
+        private const val TAG = "WarpPoolScan"
+        private const val FIND_JUNK_TIMEOUT_MS = 300_000L
         const val ACTION_START = "io.github.warppool.action.START"
         const val ACTION_STOP = "io.github.warppool.action.STOP"
         private const val CHANNEL_ID = "warp_pool_scan"

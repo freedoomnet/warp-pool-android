@@ -31,7 +31,14 @@ data class AppSettings(
     val excludeNode: String = "DME",
     val proxiesOnly: Boolean = false,
     val routeAiViaPersonal: Boolean = true,
-    val personalProxyYaml: String = ""
+    val personalProxyYaml: String = "",
+    val customDnsEnabled: Boolean = false,
+    val defaultDns: String = "1.1.1.1\n8.8.8.8",
+    val routeAiViaSmartDns: Boolean = false,
+    val aiSmartDns: String = "",
+    val domainListUrl: String = "",
+    val cachedRemoteDomains: String = "",
+    val customAiDomains: String = ""
 )
 
 class SecureStore(private val context: Context) {

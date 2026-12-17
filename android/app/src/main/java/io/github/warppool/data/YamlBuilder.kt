@@ -4,6 +4,19 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+data class DomainListPreset(
+    val id: String,
+    val label: String,
+    val url: String
+)
+
+@Serializable
+private data class GitHubContentItem(
+    val name: String = "",
+    val type: String = "",
+    @SerialName("download_url") val downloadUrl: String? = null
+)
+
 @Serializable
 data class WarpscoutEndpoint(
     val endpoint: String = "",
@@ -83,6 +96,103 @@ object YamlBuilder {
         "midjourney.com",
         "huggingface.co"
     )
+
+    val BUILTIN_DOMAIN_PRESETS = listOf(
+        DomainListPreset(
+            id = "google_ai",
+            label = "Google AI (itdoginfo)",
+            url = "https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Services/google_ai.lst"
+        ),
+        DomainListPreset(
+            id = "geoblock",
+            label = "GeoBlock (itdoginfo)",
+            url = "https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Categories/geoblock.lst"
+        ),
+        DomainListPreset(
+            id = "discord",
+            label = "Discord (itdoginfo)",
+            url = "https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Services/discord.lst"
+        ),
+        DomainListPreset(
+            id = "hodca",
+            label = "HODCA (itdoginfo)",
+            url = "https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Categories/hodca.lst"
+        ),
+        DomainListPreset(
+            id = "russia_inside",
+            label = "Russia Inside (itdoginfo)",
+            url = "https://raw.githubusercontent.com/itdoginfo/allow-domains/main/Russia/inside-raw.lst"
+        )
+    )
+
+    fun parseUrlList(raw: String): List<String> =
+        raw.split(Regex("[,;\r\n]+"))
+            .map { it.trim() }
+            .filter { it.startsWith("https://") || it.startsWith("http://") }
+            .distinct()
+
+    fun parseGitHubContentsCatalog(jsonArray: String, groupLabel: String): List<DomainListPreset> {
+        val items = runCatching {
+            json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(GitHubContentItem.serializer()), jsonArray)
+        }.getOrDefault(emptyList())
+        return items
+            .filter { it.type == "file" && it.name.endsWith(".lst") && !it.downloadUrl.isNullOrBlank() }
+            .map { item ->
+                val base = item.name.removeSuffix(".lst")
+                DomainListPreset(
+                    id = "${groupLabel.lowercase()}_$base",
+                    label = "$base ($groupLabel)",
+                    url = item.downloadUrl!!
+                )
+            }
+            .sortedBy { it.label.lowercase() }
+    }
+
+    fun parseDnsList(raw: String): List<String> =
+        raw.split(Regex("[,;\\r\\n]+"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+    /**
+     * Parses plain-text (.lst/.txt), Clash/Mihomo YAML payload, or DOMAIN-SUFFIX lines into clean domain suffixes.
+     */
+    fun parseDomainList(raw: String): List<String> =
+        raw.lineSequence()
+            .map { it.substringBefore("#").trim() }
+            .flatMap { line ->
+                when {
+                    line.isEmpty() || line.equals("payload:", ignoreCase = true) -> emptySequence()
+                    else -> line.split(",").let { parts ->
+                        if (parts.size >= 2 && parts[0].trim().startsWith("DOMAIN", ignoreCase = true)) {
+                            sequenceOf(parts[1])
+                        } else {
+                            line.split(Regex("[\\s,;]+")).asSequence()
+                        }
+                    }
+                }
+            }
+            .map { token ->
+                token.trim()
+                    .removePrefix("-")
+                    .trim()
+                    .trim('"', '\'')
+                    .removePrefix("+.")
+                    .removePrefix("*.")
+                    .removePrefix(".")
+                    .lowercase()
+            }
+            .filter { it.contains('.') && !it.contains('/') && !it.contains(' ') && it.matches(Regex("^[a-z0-9.-]+$")) }
+            .distinct()
+            .toList()
+
+    fun resolveAiDomains(cachedRemoteDomains: String = "", customAiDomains: String = ""): List<String> {
+        val merged = linkedSetOf<String>()
+        merged.addAll(AI_DOMAIN_SUFFIXES)
+        merged.addAll(parseDomainList(cachedRemoteDomains))
+        merged.addAll(parseDomainList(customAiDomains))
+        return merged.toList()
+    }
 
     fun parseStreamLine(line: String, current: ScanProgressState): Pair<ScanProgressState, WarpscoutResult?> {
         val trimmed = line.trim()
@@ -173,7 +283,6 @@ object YamlBuilder {
         if (body.contains("type: wireguard") && !Regex("(?m)^\\s*mtu:\\s*").containsMatchIn(body)) {
             body = body.replaceFirst(Regex("(?m)^(\\s*)(ip:\\s*.*)$"), "$1$2\n$1mtu: $mtu")
         }
-        // Indent top-level item properly under `proxies:` if missing
         if (!body.startsWith("  ")) {
             body = body.lines().joinToString("\n") { if (it.isBlank()) it else "  $it" }
         }
@@ -194,12 +303,90 @@ object YamlBuilder {
         return name to indented
     }
 
+    private fun extractYamlValue(text: String, key: String): String? =
+        Regex("""(?m)^\s*${Regex.escape(key)}:\s*(.+?)\s*$""")
+            .find(text)
+            ?.groupValues?.get(1)
+            ?.trim()
+            ?.trim('"', '\'')
+            ?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Converts a single WARP ProbeCandidate (Mihomo YAML template from warpscout) into an AmneziaWG .conf profile.
+     */
+    fun buildAmneziaConf(candidate: ProbeCandidate, mtu: Int = 1280, dnsRaw: String = "1.1.1.1, 8.8.8.8"): String {
+        val tpl = candidate.mihomoTemplate
+        val ep = candidate.endpoint
+        val ip = ep.ip.ifBlank { ep.endpoint.substringBeforeLast(":").trim('[', ']') }
+        val port = if (ep.port > 0) ep.port else ep.endpoint.substringAfterLast(":").toIntOrNull() ?: 2408
+        val endpointHost = if (ip.contains(":")) "[$ip]:$port" else "$ip:$port"
+
+        val privateKey = extractYamlValue(tpl, "private-key").orEmpty()
+        val publicKey = extractYamlValue(tpl, "public-key").orEmpty()
+        val addrV4 = extractYamlValue(tpl, "ip") ?: "172.16.0.2"
+        val addrV6 = extractYamlValue(tpl, "ipv6")
+        val keepalive = extractYamlValue(tpl, "persistent-keepalive") ?: "25"
+        val addressLine = buildList {
+            add(if (addrV4.contains('/')) addrV4 else "$addrV4/32")
+            if (!addrV6.isNullOrBlank()) add(if (addrV6.contains('/')) addrV6 else "$addrV6/128")
+        }.joinToString(", ")
+
+        val dnsIps = parseDnsList(dnsRaw).filter { !it.startsWith("http://") && !it.startsWith("https://") && !it.startsWith("tls://") }
+        val dnsLine = dnsIps.ifEmpty { listOf("1.1.1.1", "8.8.8.8") }.joinToString(", ")
+
+        val awgMap = listOf(
+            "jc" to "Jc",
+            "jmin" to "Jmin",
+            "jmax" to "Jmax",
+            "s1" to "S1",
+            "s2" to "S2",
+            "s3" to "S3",
+            "s4" to "S4",
+            "h1" to "H1",
+            "h2" to "H2",
+            "h3" to "H3",
+            "h4" to "H4",
+            "i1" to "I1",
+            "i2" to "I2",
+            "i3" to "I3",
+            "i4" to "I4",
+            "i5" to "I5",
+            "content-padding-addition" to "ContentPaddingAddition",
+            "random-trailers" to "RandomTrailers"
+        )
+
+        val sb = StringBuilder()
+        sb.append("[Interface]\n")
+        sb.append("PrivateKey = ").append(privateKey).append('\n')
+        sb.append("Address = ").append(addressLine).append('\n')
+        sb.append("DNS = ").append(dnsLine).append('\n')
+        sb.append("MTU = ").append(mtu).append('\n')
+        for ((yamlKey, confKey) in awgMap) {
+            val v = extractYamlValue(tpl, yamlKey)
+            if (!v.isNullOrBlank()) {
+                sb.append(confKey).append(" = ").append(v).append('\n')
+            }
+        }
+        sb.append("\n[Peer]\n")
+        sb.append("PublicKey = ").append(publicKey).append('\n')
+        sb.append("AllowedIPs = 0.0.0.0/0, ::/0\n")
+        sb.append("Endpoint = ").append(endpointHost).append('\n')
+        sb.append("PersistentKeepalive = ").append(keepalive).append('\n')
+        return sb.toString()
+    }
+
     fun buildYaml(
         picked: List<ProbeCandidate>,
         mtu: Int = 1280,
         proxiesOnly: Boolean = false,
         personalProxyYaml: String = "",
-        routeAiViaPersonal: Boolean = true
+        routeAiViaPersonal: Boolean = true,
+        customDnsEnabled: Boolean = false,
+        defaultDns: String = "",
+        routeAiViaSmartDns: Boolean = false,
+        aiSmartDns: String = "",
+        cachedRemoteDomains: String = "",
+        customAiDomains: String = ""
     ): String {
         val entries = mutableListOf<String>()
         val warpNames = mutableListOf<String>()
@@ -220,7 +407,37 @@ object YamlBuilder {
             entries.add(renderMihomoEntry(item.mihomoTemplate, tag, ip, port, mtu))
         }
 
+        val aiDomains = resolveAiDomains(cachedRemoteDomains, customAiDomains)
+        val usePersonalForAi = personal != null && routeAiViaPersonal
+        val smartDnsServers = if (customDnsEnabled && routeAiViaSmartDns && !usePersonalForAi) {
+            parseDnsList(aiSmartDns)
+        } else emptyList()
+        val defaultDnsServers = if (customDnsEnabled) {
+            parseDnsList(defaultDns)
+        } else emptyList()
+
         val sb = StringBuilder()
+        if (!proxiesOnly && customDnsEnabled && (defaultDnsServers.isNotEmpty() || smartDnsServers.isNotEmpty())) {
+            sb.append("dns:\n")
+            sb.append("  enable: true\n")
+            sb.append("  enhanced-mode: fake-ip\n")
+            sb.append("  default-nameserver:\n")
+            sb.append("    - \"77.88.8.8\"\n")
+            sb.append("    - \"1.1.1.1\"\n")
+            if (defaultDnsServers.isNotEmpty()) {
+                sb.append("  nameserver:\n")
+                defaultDnsServers.forEach { sb.append("    - \"$it\"\n") }
+            }
+            if (smartDnsServers.isNotEmpty()) {
+                val formatted = smartDnsServers.joinToString(", ") { "\"$it\"" }
+                sb.append("  nameserver-policy:\n")
+                aiDomains.forEach { domain ->
+                    sb.append("    \"+.$domain\": [$formatted]\n")
+                }
+            }
+            sb.append("\n")
+        }
+
         sb.append("proxies:\n")
         entries.forEach { sb.append(it).append('\n') }
 
@@ -236,9 +453,13 @@ object YamlBuilder {
         warpNames.forEach { sb.append("      - \"$it\"\n") }
 
         sb.append("\nrules:\n")
-        if (personal != null && routeAiViaPersonal) {
-            AI_DOMAIN_SUFFIXES.forEach { domain ->
-                sb.append("  - DOMAIN-SUFFIX,$domain,${personal.first}\n")
+        if (usePersonalForAi) {
+            aiDomains.forEach { domain ->
+                sb.append("  - DOMAIN-SUFFIX,$domain,${personal!!.first}\n")
+            }
+        } else if (smartDnsServers.isNotEmpty()) {
+            aiDomains.forEach { domain ->
+                sb.append("  - DOMAIN-SUFFIX,$domain,DIRECT\n")
             }
         }
         sb.append("  - DOMAIN-SUFFIX,ru,DIRECT\n")
