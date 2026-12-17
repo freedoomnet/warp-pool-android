@@ -351,7 +351,7 @@ private fun ScanTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        val pingStr = ep.tunPingMs?.let { "${it} ms" } ?: ep.pingMs?.let { "${it} ms" } ?: "—"
+                        val pingStr = ep.tunPingMs?.let { "${it.toInt()} ms" } ?: ep.pingMs?.let { "${it.toInt()} ms" } ?: "—"
                         val lossStr = ep.lossPct?.let { "${it.toInt()}%" } ?: "0%"
                         Text(
                             "$pingStr / $lossStr",

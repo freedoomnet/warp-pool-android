@@ -11,8 +11,8 @@ data class WarpscoutEndpoint(
     val port: Int = 0,
     val node: String? = "UNK",
     @SerialName("seen_as") val seenAs: String? = "XX",
-    @SerialName("tun_ping_ms") val tunPingMs: Int? = null,
-    @SerialName("ping_ms") val pingMs: Int? = null,
+    @SerialName("tun_ping_ms") val tunPingMs: Double? = null,
+    @SerialName("ping_ms") val pingMs: Double? = null,
     @SerialName("loss_pct") val lossPct: Double? = null,
     val torn: Boolean = false
 )
@@ -106,6 +106,30 @@ object YamlBuilder {
         }
     }
 
+    fun parseFindJunkFlags(output: String): List<String> {
+        val flags = mutableListOf<String>()
+        for (flagName in listOf("-jc", "-jmin", "-jmax")) {
+            val m = Regex("""$flagName\s+(\d+)""").find(output)
+            if (m != null) {
+                flags.add(flagName)
+                flags.add(m.groupValues[1])
+            }
+        }
+        val i1Match = Regex("""-i1\s+(?:"([^"]+)"|'([^']+)'|(\S+))""").find(output)
+        if (i1Match != null) {
+            val valStr = i1Match.groupValues.drop(1).firstOrNull { it.isNotEmpty() }
+            if (!valStr.isNullOrBlank()) {
+                flags.add("-i1")
+                flags.add(valStr)
+            }
+        }
+        return if (flags.contains("-jc") || flags.contains("-jmin") || flags.contains("-jmax") || flags.contains("-i1")) {
+            flags
+        } else {
+            emptyList()
+        }
+    }
+
     fun pickDiverse(candidates: List<Pair<String, Pair<WarpscoutResult, String>>>, count: Int): List<ProbeCandidate> {
         val pool = candidates.flatMap { (preset, pair) ->
             val (res, tpl) = pair
@@ -114,8 +138,8 @@ object YamlBuilder {
         }.sortedWith(
             compareBy<ProbeCandidate>(
                 { it.endpoint.lossPct ?: 999.0 },
-                { it.endpoint.tunPingMs ?: 9999 },
-                { it.endpoint.pingMs ?: 9999 }
+                { it.endpoint.tunPingMs ?: 9999.0 },
+                { it.endpoint.pingMs ?: 9999.0 }
             )
         )
 

@@ -25,6 +25,25 @@ func CancelCurrent() {
 	warpscoutcore.CancelActive()
 }
 
+func tailLines(s string, maxLines int, maxChars int) string {
+	lines := strings.Split(s, "\n")
+	var nonEmpty []string
+	for _, line := range lines {
+		t := strings.TrimSpace(line)
+		if t != "" {
+			nonEmpty = append(nonEmpty, t)
+		}
+	}
+	if len(nonEmpty) > maxLines {
+		nonEmpty = nonEmpty[len(nonEmpty)-maxLines:]
+	}
+	out := strings.Join(nonEmpty, " | ")
+	if len(out) > maxChars {
+		out = out[len(out)-maxChars:]
+	}
+	return out
+}
+
 // RunArgs executes warpscoutcore.RunCLI() with the provided JSON array of CLI arguments
 // (excluding argv[0]), streaming stdout lines to listener and returning captured stdout/stderr.
 func RunArgs(argsJson string, tmpDir string, listener ProgressListener) (res string, err error) {
@@ -79,16 +98,16 @@ func RunArgs(argsJson string, tmpDir string, listener ProgressListener) (res str
 		_ = rOut.Close()
 	}()
 
+	var exitCode int
+	var panicErr error
 	func() {
 		defer func() {
 			if rec := recover(); rec != nil {
-				switch v := rec.(type) {
-				case warpscoutcore.ExitError:
-					if v.Code != 0 {
-						err = fmt.Errorf("warpscout exited with code %d", v.Code)
-					}
-				default:
-					err = fmt.Errorf("warpscout panic: %v", v)
+				if v, ok := rec.(warpscoutcore.ExitError); ok {
+					exitCode = v.Code
+				} else {
+					exitCode = -1
+					panicErr = fmt.Errorf("warpscout panic: %v", rec)
 				}
 			}
 		}()
@@ -97,5 +116,22 @@ func RunArgs(argsJson string, tmpDir string, listener ProgressListener) (res str
 
 	_ = wOut.Close()
 	wg.Wait()
-	return outBuf.String(), err
+
+	res = outBuf.String()
+	if panicErr != nil {
+		tail := tailLines(res, 3, 500)
+		if tail != "" {
+			err = fmt.Errorf("%v: %s", panicErr, tail)
+		} else {
+			err = panicErr
+		}
+	} else if exitCode != 0 {
+		tail := tailLines(res, 3, 500)
+		if tail != "" {
+			err = fmt.Errorf("warpscout exited with code %d: %s", exitCode, tail)
+		} else {
+			err = fmt.Errorf("warpscout exited with code %d", exitCode)
+		}
+	}
+	return res, err
 }

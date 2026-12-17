@@ -26,7 +26,7 @@ data class AppSettings(
     val count: Int = 20,
     val sample: Int = 12,
     val mtu: Int = 1280,
-    val presetTimeoutSec: Int = 45,
+    val presetTimeoutSec: Int = 120,
     val excludeCountry: String = "RU",
     val excludeNode: String = "DME",
     val proxiesOnly: Boolean = false,
