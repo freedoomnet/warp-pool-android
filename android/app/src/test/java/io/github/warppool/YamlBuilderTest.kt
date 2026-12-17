@@ -301,6 +301,9 @@ class YamlBuilderTest {
         // Outer proxy emitted only once and linked by dialer-proxy from both inner nodes
         assertEquals(1, Regex("outer_wwarp_162\\.159\\.192\\.10_2408").findAll(yaml.substringBefore("proxy-groups:")).count() - 2)
         assertTrue(yaml.contains("dialer-proxy: \"outer_wwarp_162.159.192.10_2408\""))
+        assertTrue(yaml.contains("  - name: \"outer_wwarp_162.159.192.10_2408\"\n    type: wireguard"))
+        assertTrue(yaml.contains("  - name: \"01_AMS_NL_wwarp_162.159.195.20_500\"\n    type: wireguard"))
+        assertTrue(yaml.contains("  - name: \"02_FRA_DE_wwarp_162.159.195.21_4500\"\n    type: wireguard"))
         assertTrue(yaml.contains("01_AMS_NL_wwarp_162.159.195.20_500"))
         assertTrue(yaml.contains("02_FRA_DE_wwarp_162.159.195.21_4500"))
         val groups = yaml.substringAfter("proxy-groups:")

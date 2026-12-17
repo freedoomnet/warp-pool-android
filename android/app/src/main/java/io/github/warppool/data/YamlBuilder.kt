@@ -293,7 +293,17 @@ object YamlBuilder {
         mtu: Int = 1280,
         dialerProxy: String? = null
     ): String {
-        var body = template.trim().replace(Regex("(?m)^proxies:[ \t]*\r?\n"), "")
+        val sourceLines = template
+            .replace(Regex("(?m)^proxies:[ \\t]*\\r?\\n"), "")
+            .lines()
+            .dropWhile { it.isBlank() }
+            .dropLastWhile { it.isBlank() }
+        val baseIndent = sourceLines
+            .filter { it.isNotBlank() }
+            .minOfOrNull { line -> line.takeWhile { it == ' ' || it == '\t' }.length } ?: 0
+        var body = sourceLines.joinToString("\n") { line ->
+            if (line.isBlank()) "" else line.drop(baseIndent)
+        }
         body = body.replaceFirst(Regex("(?m)^(\\s*-\\s+name:\\s*).*$"), "$1\"$name\"")
         body = body.replaceFirst(Regex("(?m)^(\\s*(?:-\\s+)?server:\\s*).*$"), "$1$ip")
         body = body.replaceFirst(Regex("(?m)^(\\s*port:\\s*).*$"), "$1$port")
@@ -303,10 +313,7 @@ object YamlBuilder {
         if (body.contains("type: wireguard") && !Regex("(?m)^\\s*mtu:\\s*").containsMatchIn(body)) {
             body = body.replaceFirst(Regex("(?m)^(\\s*)(ip:\\s*.*)$"), "$1$2\n$1mtu: $mtu")
         }
-        if (!body.startsWith("  ")) {
-            body = body.lines().joinToString("\n") { if (it.isBlank()) it else "  $it" }
-        }
-        return body
+        return body.lines().joinToString("\n") { if (it.isBlank()) it else "  $it" }
     }
 
     fun normalizePersonalProxy(rawYaml: String): Pair<String, String>? {
