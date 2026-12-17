@@ -117,16 +117,26 @@ object ExportHelper {
             }
 
             val encodedUrl = URLEncoder.encode("http://127.0.0.1:$port/$FILE_NAME", "UTF-8")
-            val schemes = listOf("flclash", "flclashx", "clash", "clashmeta")
-            val pm = context.packageManager
-            val launched = schemes.any { scheme ->
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("$scheme://install-config?url=$encodedUrl")).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                if (intent.resolveActivity(pm) != null) {
-                    context.startActivity(intent)
+            val uri = Uri.parse("flclash://install-config?url=$encodedUrl")
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val packages = listOf("com.follow.clash", "com.follow.clashx")
+            var launched = packages.any { pkg ->
+                try {
+                    context.startActivity(Intent(intent).setPackage(pkg))
                     true
-                } else false
+                } catch (t: Throwable) {
+                    android.util.Log.w("WarpPoolImport", "no handler in $pkg: $t")
+                    false
+                }
+            }
+            if (!launched) {
+                try {
+                    context.startActivity(Intent(intent))
+                    launched = true
+                } catch (_: Throwable) {
+                }
             }
 
             if (!launched) {

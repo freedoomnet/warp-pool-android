@@ -8,6 +8,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <queries>
+        <package android:name="com.follow.clash" />
+        <package android:name="com.follow.clashx" />
+        <package android:name="moe.nb4a" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="flclash" />
