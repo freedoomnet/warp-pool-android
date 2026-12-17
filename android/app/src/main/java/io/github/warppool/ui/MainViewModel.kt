@@ -182,7 +182,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                     val note = if (failedCount > 0) " (ошибок: $failedCount)" else ""
-                    _messages.tryEmit("Загружено ${domains.size} доменов из $ok/${urls.size} URL$note")
+                    _messages.tryEmit("Загружено ${domains.size} доменов из $okCount/${urls.size} URL$note")
                 }
             } catch (t: Throwable) {
                 _messages.tryEmit("Ошибка загрузки списков: ${t.message ?: t::class.simpleName}")
