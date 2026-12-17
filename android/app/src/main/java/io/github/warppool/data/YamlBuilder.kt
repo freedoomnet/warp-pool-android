@@ -324,7 +324,7 @@ object YamlBuilder {
     }
 
     private fun extractYamlValue(text: String, key: String): String? =
-        Regex("""(?m)^\s*${Regex.escape(key)}:\s*(.+?)\s*$""")
+        Regex("""(?m)^\s*(?:-\s+)?${Regex.escape(key)}:\s*(.+?)\s*$""")
             .find(text)
             ?.groupValues?.get(1)
             ?.trim()
