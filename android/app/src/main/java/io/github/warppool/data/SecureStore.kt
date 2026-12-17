@@ -38,7 +38,9 @@ data class AppSettings(
     val aiSmartDns: String = "",
     val domainListUrl: String = "",
     val cachedRemoteDomains: String = "",
-    val customAiDomains: String = ""
+    val customAiDomains: String = "",
+    val warpInWarpEnabled: Boolean = false,
+    val warpInWarpOuter: String = ""
 )
 
 class SecureStore(private val context: Context) {

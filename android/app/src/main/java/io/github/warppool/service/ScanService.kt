@@ -230,7 +230,38 @@ class ScanService : Service() {
                 return
             }
 
-            val picked = YamlBuilder.pickDiverse(candidates, settings.count)
+            var finalCandidates: List<Pair<String, Pair<WarpscoutResult, String>>> = candidates
+            var wiwWarning: String? = null
+            if (!userCancelled.get() && settings.warpInWarpEnabled) {
+                val outerEp = settings.warpInWarpOuter.trim().ifBlank {
+                    YamlBuilder.pickDiverse(candidates, 1).firstOrNull()?.endpoint?.endpoint.orEmpty()
+                }
+                if (outerEp.isNotBlank()) {
+                    val wiwCandidates = mutableListOf<Pair<String, Pair<WarpscoutResult, String>>>()
+                    val wiwLabel = "WARP-in-WARP (quic)"
+                    updateProgress(ScanProgressState(presetLabel = wiwLabel), "Внутренний скан $wiwLabel через $outerEp...")
+                    val (wwPair, wwErr) = runScanPreset(
+                        proto = "awg31",
+                        genI1 = "quic",
+                        extraJunkArgs = emptyList(),
+                        accountFile = acc,
+                        settings = settings,
+                        label = wiwLabel,
+                        throughEndpoint = outerEp
+                    )
+                    if (wwPair != null && wwPair.first.working.isNotEmpty()) {
+                        wiwCandidates.add("wwarp" to wwPair)
+                        finalCandidates = wiwCandidates
+                    } else {
+                        wiwWarning = "WARP-in-WARP не нашёл узлов (${wwErr ?: "пустой ответ"}) — сохранён обычный пул"
+                        Log.w(TAG, wiwWarning)
+                    }
+                } else {
+                    wiwWarning = "WARP-in-WARP пропущен: не найден внешний узел"
+                }
+            }
+
+            val picked = YamlBuilder.pickDiverse(finalCandidates, settings.count)
             if (picked.isEmpty()) {
                 _state.update {
                     it.copy(
@@ -260,7 +291,7 @@ class ScanService : Service() {
                         picked = picked,
                         yamlText = yaml,
                         statusText = "Готово: выбрано ${picked.size} узлов",
-                        errorText = null
+                        errorText = wiwWarning
                     )
                 }
             }
@@ -293,7 +324,8 @@ class ScanService : Service() {
         extraJunkArgs: List<String>,
         accountFile: File,
         settings: AppSettings,
-        label: String
+        label: String,
+        throughEndpoint: String? = null
     ): Pair<Pair<WarpscoutResult, String>?, String?> {
         val tplFile = File(cacheDir, "warp_tpl_${proto}_${genI1 ?: "junk"}.yaml")
         runCatching { if (tplFile.exists()) tplFile.delete() }
@@ -318,6 +350,10 @@ class ScanService : Service() {
             if (settings.excludeNode.isNotBlank()) {
                 add("-exclude-node")
                 add(settings.excludeNode.trim())
+            }
+            if (!throughEndpoint.isNullOrBlank()) {
+                add("-through")
+                add(throughEndpoint.trim())
             }
             add("-mtu")
             add(settings.mtu.toString())

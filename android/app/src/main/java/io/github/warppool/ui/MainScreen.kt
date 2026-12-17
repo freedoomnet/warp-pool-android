@@ -421,6 +421,8 @@ private fun SettingsTab(
     var aiSmartDns by remember(settings) { mutableStateOf(settings.aiSmartDns) }
     var domainListUrl by remember(settings) { mutableStateOf(settings.domainListUrl) }
     var customAiDomains by remember(settings) { mutableStateOf(settings.customAiDomains) }
+    var warpInWarpEnabled by remember(settings) { mutableStateOf(settings.warpInWarpEnabled) }
+    var warpInWarpOuter by remember(settings) { mutableStateOf(settings.warpInWarpOuter) }
     var showImportDialog by remember { mutableStateOf(false) }
     var importText by remember { mutableStateOf("") }
 
@@ -534,6 +536,35 @@ private fun SettingsTab(
                     )
                 }
                 Switch(checked = proxiesOnly, onCheckedChange = { proxiesOnly = it })
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("WARP-in-WARP (-through)", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "Двойной туннель через dialer-proxy в FlClash (обход RU/DME без Smart DNS, выше пинг)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = warpInWarpEnabled, onCheckedChange = { warpInWarpEnabled = it })
+            }
+        }
+        if (warpInWarpEnabled) {
+            item {
+                OutlinedTextField(
+                    value = warpInWarpOuter,
+                    onValueChange = { warpInWarpOuter = it },
+                    label = { Text("Внешний узел (ip:port, пусто = авто)") },
+                    placeholder = { Text("162.159.192.1:2408") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
         item {
@@ -733,7 +764,9 @@ private fun SettingsTab(
                             routeAiViaSmartDns = routeAiViaSmartDns,
                             aiSmartDns = aiSmartDns.trim(),
                             domainListUrl = domainListUrl.trim(),
-                            customAiDomains = customAiDomains.trim()
+                            customAiDomains = customAiDomains.trim(),
+                            warpInWarpEnabled = warpInWarpEnabled,
+                            warpInWarpOuter = warpInWarpOuter.trim()
                         )
                     )
                 },

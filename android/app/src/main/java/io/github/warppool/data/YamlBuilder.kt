@@ -275,11 +275,31 @@ object YamlBuilder {
         return picked
     }
 
-    fun renderMihomoEntry(template: String, name: String, ip: String, port: Int, mtu: Int = 1280): String {
-        var body = template.trim().replace(Regex("(?m)^proxies:[ \\t]*\\r?\\n"), "")
+    fun splitMihomoProxies(template: String): List<String> {
+        val body = template.trim().replace(Regex("(?m)^proxies:[ \t]*\r?\n"), "")
+        val starts = Regex("(?m)^[ \t]*-\\s+name:").findAll(body).map { it.range.first }.toList()
+        if (starts.size <= 1) return if (body.isBlank()) emptyList() else listOf(body)
+        return starts.mapIndexed { i, start ->
+            val end = if (i + 1 < starts.size) starts[i + 1] else body.length
+            body.substring(start, end).trimEnd()
+        }
+    }
+
+    fun renderMihomoEntry(
+        template: String,
+        name: String,
+        ip: String,
+        port: Int,
+        mtu: Int = 1280,
+        dialerProxy: String? = null
+    ): String {
+        var body = template.trim().replace(Regex("(?m)^proxies:[ \t]*\r?\n"), "")
         body = body.replaceFirst(Regex("(?m)^(\\s*-\\s+name:\\s*).*$"), "$1\"$name\"")
         body = body.replaceFirst(Regex("(?m)^(\\s*(?:-\\s+)?server:\\s*).*$"), "$1$ip")
         body = body.replaceFirst(Regex("(?m)^(\\s*port:\\s*).*$"), "$1$port")
+        if (dialerProxy != null) {
+            body = body.replaceFirst(Regex("(?m)^(\\s*dialer-proxy:\\s*).*$"), "$1\"$dialerProxy\"")
+        }
         if (body.contains("type: wireguard") && !Regex("(?m)^\\s*mtu:\\s*").containsMatchIn(body)) {
             body = body.replaceFirst(Regex("(?m)^(\\s*)(ip:\\s*.*)$"), "$1$2\n$1mtu: $mtu")
         }
@@ -396,6 +416,7 @@ object YamlBuilder {
             entries.add(personal.second)
         }
 
+        val addedOuters = linkedMapOf<String, String>()
         picked.forEachIndexed { idx, item ->
             val ep = item.endpoint
             val node = ep.node.orEmpty().ifBlank { "UNK" }
@@ -403,8 +424,24 @@ object YamlBuilder {
             val ip = ep.ip.ifBlank { ep.endpoint.substringBeforeLast(":").trim('[', ']') }
             val port = if (ep.port > 0) ep.port else ep.endpoint.substringAfterLast(":").toIntOrNull() ?: 2408
             val tag = "%02d_%s_%s_%s_%s_%d".format(idx + 1, node, seen, item.presetName, ip, port)
-            warpNames.add(tag)
-            entries.add(renderMihomoEntry(item.mihomoTemplate, tag, ip, port, mtu))
+            val blocks = splitMihomoProxies(item.mihomoTemplate)
+            if (blocks.size >= 2 && blocks.any { it.contains("dialer-proxy:") }) {
+                val innerBlock = blocks.first { it.contains("dialer-proxy:") }
+                val outerBlock = blocks.first { it !== innerBlock }
+                val outerIp = extractYamlValue(outerBlock, "server") ?: "outer"
+                val outerPort = extractYamlValue(outerBlock, "port")?.toIntOrNull() ?: 2408
+                val outerKey = "${item.presetName}_${outerIp}_$outerPort"
+                val outerTag = addedOuters.getOrPut(outerKey) {
+                    val name = "outer_${item.presetName}_${outerIp}_$outerPort"
+                    entries.add(renderMihomoEntry(outerBlock, name, outerIp, outerPort, mtu))
+                    name
+                }
+                warpNames.add(tag)
+                entries.add(renderMihomoEntry(innerBlock, tag, ip, port, mtu, dialerProxy = outerTag))
+            } else {
+                warpNames.add(tag)
+                entries.add(renderMihomoEntry(item.mihomoTemplate, tag, ip, port, mtu))
+            }
         }
 
         val aiDomains = resolveAiDomains(cachedRemoteDomains, customAiDomains)

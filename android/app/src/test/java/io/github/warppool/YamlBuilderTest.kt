@@ -260,4 +260,50 @@ class YamlBuilderTest {
         assertEquals(1, res.size)
         assertEquals("google_ai (Services)", res[0].label)
     }
+
+    @Test
+    fun buildYaml_handlesWarpInWarpTwoProxyChainAndDeduplicatesOuter() {
+        val wiwTemplate = """
+            proxies:
+              - name: "WARP-AWG31-outer"
+                type: wireguard
+                ip: 172.16.0.2
+                private-key: "OUTER_PRIV"
+                udp: true
+                mtu: 1280
+                peers:
+                  - server: 162.159.192.10
+                    port: 2408
+                    public-key: "OUTER_PUB"
+              - name: "WARP-AWG31-inner"
+                type: wireguard
+                ip: 172.16.0.3
+                private-key: "INNER_PRIV"
+                udp: true
+                mtu: 1280
+                dialer-proxy: "WARP-AWG31-outer"
+                peers:
+                  - server: 162.159.195.20
+                    port: 500
+                    public-key: "INNER_PUB"
+        """.trimIndent()
+        val c1 = ProbeCandidate(
+            presetName = "wwarp",
+            endpoint = WarpscoutEndpoint("162.159.195.20:500", "162.159.195.20", 500, "AMS", "NL", tunPingMs = 60.0, lossPct = 0.0),
+            mihomoTemplate = wiwTemplate
+        )
+        val c2 = ProbeCandidate(
+            presetName = "wwarp",
+            endpoint = WarpscoutEndpoint("162.159.195.21:4500", "162.159.195.21", 4500, "FRA", "DE", tunPingMs = 70.0, lossPct = 0.0),
+            mihomoTemplate = wiwTemplate
+        )
+        val yaml = YamlBuilder.buildYaml(picked = listOf(c1, c2), mtu = 1280)
+        // Outer proxy emitted only once and linked by dialer-proxy from both inner nodes
+        assertEquals(1, Regex("outer_wwarp_162\\.159\\.192\\.10_2408").findAll(yaml.substringBefore("proxy-groups:")).count() - 2)
+        assertTrue(yaml.contains("dialer-proxy: \"outer_wwarp_162.159.192.10_2408\""))
+        assertTrue(yaml.contains("01_AMS_NL_wwarp_162.159.195.20_500"))
+        assertTrue(yaml.contains("02_FRA_DE_wwarp_162.159.195.21_4500"))
+        val groups = yaml.substringAfter("proxy-groups:")
+        assertFalse(groups.contains("outer_wwarp_"))
+    }
 }
